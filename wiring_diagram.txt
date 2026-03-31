@@ -1,0 +1,151 @@
+
+================================================================================
+  BABY MONITOR WIRING — Raspberry Pi 3B + ICS-43434 + MAX98357A + IR Board
+================================================================================
+
+POWER RAILS
+───────────
+  Pi Pin 1  (3.3V) ─────────────────────────── ICS-43434 VDD
+  Pi Pin 2  (5V)   ──┬──────────────────────── MAX98357A VIN
+                     └──────────────────────── IR LED board VCC
+  Pi Pin 6  (GND)  ──┬──────────────────────── ICS-43434 GND
+                     ├──────────────────────── MAX98357A GND
+                     └──────────────────────── IR LED board GND
+
+
+I2S CLOCK BUS  (shared by mic and amp)
+───────────────────────────────────────
+  Pi Pin 12 (BCK  / GPIO18) ──┬─────────────── ICS-43434 SCK
+                              └─────────────── MAX98357A BCLK
+
+  Pi Pin 35 (LRCK / GPIO19) ──┬─────────────── ICS-43434 WS
+                              └─────────────── MAX98357A LRC
+
+
+DATA LINES  (each device has its own)
+───────────────────────────────────────
+  Pi Pin 38 (DIN  / GPIO20) ────────────────── MAX98357A DIN    (Pi → amp)
+  Pi Pin 40 (DOUT / GPIO21) ────────────────── ICS-43434 SD     (mic → Pi)
+  Pi Pin 11 (GPIO17)        ────────────────── MAX98357A SD_MODE (pull high = always on)
+
+
+CAMERA
+───────────────────────────────────────
+  Pi CSI port ──────────────────────── Pi IR Camera (ribbon cable, no GPIO)
+
+
+IR LED BOARD  (passive, no control pin needed)
+───────────────────────────────────────
+  5V + GND only — board powers on with the Pi
+
+
+
+================================================================================
+  PHYSICAL LAYOUT  (breadboard view)
+================================================================================
+
+  Pi GPIO header (left edge = pin 1)
+  ┌─────────────────────────────────────────────────┐
+  │  [1] 3.3V  [2] 5V                               │
+  │  [6] GND   [11] GPIO17  [12] BCK                │
+  │            [35] LRCK    [38] DIN   [40] DOUT    │
+  │                         [CSI port — ribbon]     │
+  └─────────────────────────────────────────────────┘
+        │     │        │       │          │     │
+        │     │        │       └──────────┼─────┼──── ICS-43434
+        │     │        │                 │     │
+        │     │        └─────────────────┼─────┼──── MAX98357A
+        │     │                         │     │
+        │     └─ 5V ──────────┬─────────┘     │
+        │                     └── IR board     │
+        └─ 3.3V ─── ICS-43434 VDD             │
+                                               │
+                                        (GND rail, common)
+
+
+================================================================================
+  ICS-43434 PINOUT
+================================================================================
+
+  ┌──────────────┐
+  │  ICS-43434   │
+  │              │
+  │  VDD ────────┼──── Pi Pin 1  (3.3V)
+  │  GND ────────┼──── Pi Pin 6  (GND)
+  │  SCK ────────┼──── Pi Pin 12 (BCK)
+  │  WS  ────────┼──── Pi Pin 35 (LRCK)
+  │  SD  ────────┼──── Pi Pin 40 (DOUT)
+  │  L/R ────────┼──── GND       (sets left channel)
+  └──────────────┘
+
+
+================================================================================
+  MAX98357A PINOUT
+================================================================================
+
+  ┌──────────────┐
+  │  MAX98357A   │
+  │              │
+  │  VIN  ───────┼──── Pi Pin 2  (5V)
+  │  GND  ───────┼──── Pi Pin 6  (GND)
+  │  BCLK ───────┼──── Pi Pin 12 (BCK)
+  │  LRC  ───────┼──── Pi Pin 35 (LRCK)
+  │  DIN  ───────┼──── Pi Pin 38 (DIN)
+  │  SD   ───────┼──── Pi Pin 11 (GPIO17)   ← pull HIGH or leave floating for always-on
+  │              │
+  │  OUT+ ───────┼──── Speaker (+)
+  │  OUT- ───────┼──── Speaker (−)
+  └──────────────┘
+
+
+================================================================================
+  RESISTOR NOTE  (use your kit)
+================================================================================
+
+  MAX98357A SD_MODE pin:
+    - Float or tie HIGH (3.3V via 100kΩ resistor) = amp always on
+    - Tie LOW = amp muted / shutdown
+    - Driven by GPIO17 in software = software mute control  ← recommended
+
+  ICS-43434 L/R pin:
+    - GND = left channel (I2S)
+    - 3.3V = right channel
+    - Tie to GND unless you have two mics for stereo
+
+
+================================================================================
+  /boot/config.txt  (add these lines)
+================================================================================
+
+  # Enable I2S interface
+  dtparam=i2s=on
+
+  # ICS-43434 microphone
+  dtoverlay=i2s-mems-mic
+
+  # MAX98357A speaker amp (I2S DAC)
+  dtoverlay=hifiberry-dac
+
+
+================================================================================
+  QUICK LOOPBACK TEST
+================================================================================
+
+  # Record 5 seconds from mic
+  arecord -D plughw:1,0 -f S32_LE -r 16000 -c 1 -d 5 test.wav
+
+  # Play back through speaker
+  aplay -D plughw:0,0 test.wav
+
+
+================================================================================
+  WIRE COLOURS  (suggested)
+================================================================================
+
+  RED    → 3.3V / 5V power
+  BLACK  → GND
+  YELLOW → BCK  (I2S clock)
+  GREEN  → LRCK (I2S word select)
+  BLUE   → DOUT (mic data out → Pi)
+  WHITE  → DIN  (Pi data out → amp)
+  ORANGE → GPIO17 (SD_MODE)

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shepherd</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: system-ui, sans-serif; background: #111; color: #ddd; height: 100vh; display: flex; flex-direction: column; }
+header { padding: .75rem 1rem; background: #1a1a1a; border-bottom: 1px solid #333; display: flex; justify-content: space-between; align-items: center; }
+header h1 { font-size: 1.1rem; font-weight: 600; color: #fff; }
+#badge { font-size: .8rem; padding: .25rem .65rem; border: 1px solid #444; border-radius: 3px; color: #888; }
+#badge.on { border-color: #5a5; color: #5a5; }
+main { flex: 1; display: flex; min-height: 0; }
+.video-wrap { flex: 1; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+#feed { max-width: 100%; max-height: 100%; display: block; }
+.panel { width: 230px; background: #1a1a1a; border-left: 1px solid #333; padding: 1rem; display: flex; flex-direction: column; gap: 1.25rem; overflow-y: auto; }
+.group { display: flex; flex-direction: column; gap: .6rem; }
+.group-title { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: #555; }
+.row { display: flex; justify-content: space-between; align-items: center; font-size: .9rem; }
+input[type=range] { width: 100%; accent-color: #5a5; }
+button { padding: .6rem; background: #222; border: 1px solid #444; color: #ddd; border-radius: 4px; cursor: pointer; font-size: .85rem; user-select: none; touch-action: none; width: 100%; }
+button.active { background: #1c2e1c; border-color: #5a5; color: #5a5; }
+.stat { display: flex; justify-content: space-between; font-size: .82rem; }
+.stat span:first-child { color: #666; }
+#log { font-size: .72rem; font-family: monospace; flex: 1; overflow-y: auto; color: #555; }
+.entry { padding: .1rem 0; }
+.entry.ok   { color: #5a5; }
+.entry.warn { color: #c80; }
+.entry.err  { color: #c44; }
+@media (max-width: 600px) {
+  main { flex-direction: column; }
+  .panel { width: 100%; flex: none; }
+}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Shepherd</h1>
+  <span id="badge">Connecting…</span>
+</header>
+
+<main>
+  <div class="video-wrap">
+    <img id="feed" src="/stream" alt="Camera feed">
+  </div>
+  <div class="panel">
+
+    <div class="group">
+      <div class="group-title">Camera</div>
+      <label class="row">Night vision <input type="checkbox" id="ir"></label>
+    </div>
+
+    <div class="group">
+      <div class="group-title">Audio</div>
+      <label class="row">Listen <input type="checkbox" id="listen" checked></label>
+      <input type="range" id="volume" min="0" max="1" step="0.05" value="0.8">
+      <button id="ptt">Hold to Talk</button>
+    </div>
+
+    <div class="group">
+      <div class="group-title">Status</div>
+      <div class="stat"><span>Mode</span><span id="s-mode">Day</span></div>
+      <div class="stat"><span>Audio</span><span id="s-audio">—</span></div>
+      <div class="stat"><span>Uptime</span><span id="s-uptime">0s</span></div>
+    </div>
+
+    <div id="log"></div>
+
+  </div>
+</main>
+
+<script>
+const WS_URL = `ws://${location.hostname}:${location.port || 8000}/audio`;
+
+let ws, audioCtx, gainNode, micProcessor, nextPlayTime = 0;
+let listenEnabled = true, pttActive = false;
+const t0 = Date.now();
+
+// ── Logging ───────────────────────────────────────────────────────────────
+
+function log(msg, cls = '') {
+  const d = document.createElement('div');
+  d.className = 'entry ' + cls;
+  d.textContent = new Date().toTimeString().slice(0, 8) + ' ' + msg;
+  const el = document.getElementById('log');
+  el.prepend(d);
+  if (el.children.length > 30) el.lastChild.remove();
+}
+
+// ── Uptime ────────────────────────────────────────────────────────────────
+
+setInterval(() => {
+  const s = Math.floor((Date.now() - t0) / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  document.getElementById('s-uptime').textContent =
+    h ? `${h}h${String(m).padStart(2,'0')}m` : m ? `${m}m${String(sec).padStart(2,'0')}s` : `${sec}s`;
+}, 1000);
+
+// ── WebSocket + audio ─────────────────────────────────────────────────────
+
+function connect() {
+  ws = new WebSocket(WS_URL);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    document.getElementById('badge').textContent = 'Connected';
+    document.getElementById('badge').className = 'on';
+    document.getElementById('s-audio').textContent = 'On';
+    log('Audio connected', 'ok');
+    initAudio();
+  };
+
+  ws.onclose = () => {
+    document.getElementById('badge').textContent = 'Disconnected';
+    document.getElementById('badge').className = '';
+    document.getElementById('s-audio').textContent = 'Off';
+    log('Disconnected — retrying…', 'warn');
+    setTimeout(connect, 3000);
+  };
+
+  ws.onerror = () => log('WebSocket error', 'err');
+
+  ws.onmessage = (evt) => {
+    if (!listenEnabled || !audioCtx) return;
+    const pcm = new Int16Array(evt.data);
+    const float = new Float32Array(pcm.length);
+    for (let i = 0; i < pcm.length; i++) float[i] = pcm[i] / 32768;
+    const buf = audioCtx.createBuffer(1, float.length, 16000);
+    buf.copyToChannel(float, 0);
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(gainNode);
+    // Schedule each chunk back-to-back to avoid gaps/overlap
+    const now = audioCtx.currentTime;
+    if (nextPlayTime < now + 0.05) nextPlayTime = now + 0.05;
+    src.start(nextPlayTime);
+    nextPlayTime += buf.duration;
+  };
+}
+
+async function initAudio() {
+  try {
+    audioCtx = new AudioContext({ sampleRate: 16000 });
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = parseFloat(document.getElementById('volume').value);
+    gainNode.connect(audioCtx.destination);
+
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const micSource = audioCtx.createMediaStreamSource(stream);
+    micProcessor = audioCtx.createScriptProcessor(1024, 1, 1);
+    micProcessor.onaudioprocess = (e) => {
+      if (!pttActive || ws?.readyState !== 1) return;
+      const float = e.inputBuffer.getChannelData(0);
+      const pcm = new Int16Array(float.length);
+      for (let i = 0; i < float.length; i++)
+        pcm[i] = Math.max(-32768, Math.min(32767, float[i] * 32768));
+      ws.send(pcm.buffer);
+    };
+    // Route through a silent node to keep the processor in the graph
+    // without feeding the mic back to the local speakers
+    const silent = audioCtx.createGain();
+    silent.gain.value = 0;
+    micSource.connect(micProcessor);
+    micProcessor.connect(silent);
+    silent.connect(audioCtx.destination);
+    log('Microphone ready', 'ok');
+  } catch (e) {
+    log('Mic error: ' + e.message, 'err');
+  }
+}
+
+// ── Controls ──────────────────────────────────────────────────────────────
+
+document.getElementById('ir').addEventListener('change', async (e) => {
+  try {
+    const d = await (await fetch(`/ir/${e.target.checked ? 'on' : 'off'}`, { method: 'POST' })).json();
+    document.getElementById('s-mode').textContent = d.ir_mode ? 'Night' : 'Day';
+    log('Night vision ' + (d.ir_mode ? 'on' : 'off'), 'ok');
+  } catch {
+    log('IR toggle failed', 'err');
+    e.target.checked = !e.target.checked;
+  }
+});
+
+document.getElementById('listen').addEventListener('change', (e) => {
+  listenEnabled = e.target.checked;
+  log('Listen ' + (listenEnabled ? 'on' : 'muted'), listenEnabled ? 'ok' : 'warn');
+});
+
+document.getElementById('volume').addEventListener('input', (e) => {
+  if (gainNode) gainNode.gain.value = parseFloat(e.target.value);
+});
+
+const pttBtn = document.getElementById('ptt');
+function pttStart() {
+  if (audioCtx?.state === 'suspended') audioCtx.resume();
+  pttActive = true;
+  pttBtn.classList.add('active');
+  pttBtn.textContent = '● Transmitting…';
+}
+function pttStop() {
+  pttActive = false;
+  pttBtn.classList.remove('active');
+  pttBtn.textContent = 'Hold to Talk';
+}
+pttBtn.addEventListener('mousedown',  pttStart);
+pttBtn.addEventListener('touchstart', e => { e.preventDefault(); pttStart(); });
+pttBtn.addEventListener('mouseup',    pttStop);
+pttBtn.addEventListener('touchend',   pttStop);
+pttBtn.addEventListener('mouseleave', pttStop);
+
+// ── Video recovery ────────────────────────────────────────────────────────
+
+document.getElementById('feed').addEventListener('error', () => {
+  log('Video interrupted — retrying…', 'warn');
+  setTimeout(() => { document.getElementById('feed').src = '/stream?' + Date.now(); }, 2000);
+});
+
+// ── Status poll ───────────────────────────────────────────────────────────
+
+setInterval(async () => {
+  try {
+    const d = await (await fetch('/status')).json();
+    const ir = document.getElementById('ir');
+    if (d.ir_mode !== ir.checked) {
+      ir.checked = d.ir_mode;
+      document.getElementById('s-mode').textContent = d.ir_mode ? 'Night' : 'Day';
+    }
+  } catch {}
+}, 5000);
+
+// ── Boot ──────────────────────────────────────────────────────────────────
+
+log('Shepherd starting…', 'ok');
+connect();
+</script>
+</body>
+</html>
