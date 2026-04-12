@@ -73,7 +73,7 @@ button.active { background: #1c2e1c; border-color: #5a5; color: #5a5; }
     <div class="group">
       <div class="group-title">Music</div>
       <select id="music-track"><option value="">— select track —</option></select>
-      <label class="row">Volume <input type="range" id="music-vol" min="0" max="1" step="0.05" value="0.8" style="width:110px"></label>
+      <label class="row">Volume <input type="range" id="music-vol" min="0" max="1" step="0.05" value="0.8" style="width:110px" oninput="updateMusicVolume(this.value)"></label>
       <div class="btn-row">
         <button id="music-play">▶ Play</button>
         <button id="music-stop">■ Stop</button>
@@ -327,6 +327,16 @@ document.getElementById('music-play').addEventListener('click', async () => {
     log('Music: ' + name, 'ok');
   } catch { log('Music start failed', 'err'); }
 });
+
+async function updateMusicVolume(value) {
+  try {
+    await fetch('/music/volume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ volume: parseFloat(value) }),
+    });
+  } catch { log('Volume update failed', 'err'); }
+}
 
 document.getElementById('music-stop').addEventListener('click', async () => {
   await fetch('/music/stop', { method: 'POST' });

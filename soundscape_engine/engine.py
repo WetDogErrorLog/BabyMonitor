@@ -11,11 +11,13 @@ without restarting any subprocess.
 """
 
 import logging
+import queue as _queue
 import random
 import subprocess
 import threading
+import time
 
-from audio import mix_pcm, write_playback
+from audio import amp_disable, amp_enable, mix_pcm, write_playback
 from config import AUDIO_CHUNK, AUDIO_RATE
 from soundscape_engine.discovery import load_channel_names, load_set_channels
 
@@ -101,9 +103,30 @@ class SoundscapeEngine:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2)
 
+    @staticmethod
+    def _channel_reader(proc: subprocess.Popen, q: _queue.Queue,
+                        chunk: int, stop_ev: threading.Event):
+        """Read PCM from one sox subprocess and push chunks onto a queue.
+        Runs in its own thread so all channels decode in parallel."""
+        while not stop_ev.is_set():
+            data = proc.stdout.read(chunk)
+            if not data:
+                break
+            try:
+                q.put(data, timeout=2.0)
+            except _queue.Full:
+                pass
+        try:
+            q.put(b"", timeout=1.0)  # EOF sentinel
+        except _queue.Full:
+            pass
+
     def _run(self, active_channels: list[tuple[int, str | None, str | None]],
              stop_ev: threading.Event):
-        procs: dict[int, subprocess.Popen] = {}
+        procs:  dict[int, subprocess.Popen]  = {}
+        queues: dict[int, _queue.Queue]      = {}
+        chunk = AUDIO_CHUNK * 8  # 256ms chunks — gives Pi headroom for 10 ogg decoders
+
         try:
             for ch_idx, a, b in active_channels:
                 files = [f for f in [a, b] if f]
@@ -123,17 +146,38 @@ class SoundscapeEngine:
                     stderr=subprocess.DEVNULL,
                 )
                 procs[ch_idx] = proc
+                q = _queue.Queue(maxsize=8)  # ~500ms buffer per channel
+                queues[ch_idx] = q
+                threading.Thread(
+                    target=SoundscapeEngine._channel_reader,
+                    args=(proc, q, chunk, stop_ev),
+                    daemon=True,
+                ).start()
                 logger.debug(f"Channel {ch_idx} sox proc started (files: {files})")
 
-            chunk = AUDIO_CHUNK * 2  # bytes (int16 = 2 bytes/sample)
+            # Pre-fill buffers before enabling amp — eliminates startup pops
+            time.sleep(0.3)
+            amp_enable()
 
-            while not stop_ev.is_set():
-                # Read a chunk from every channel proc (each read blocks briefly)
-                raw: dict[int, bytes] = {}
-                for ch_idx, proc in procs.items():
-                    data = proc.stdout.read(chunk)
-                    if data:
-                        raw[ch_idx] = data
+            live = set(queues.keys())
+
+            while not stop_ev.is_set() and live:
+                # Blocking get per channel — queues pre-filled by reader threads so
+                # each get returns immediately in normal operation.
+                raw:  dict[int, bytes] = {}
+                dead: set[int]         = set()
+
+                for ch_idx in live:
+                    try:
+                        data = queues[ch_idx].get(timeout=0.5)
+                        if data:
+                            raw[ch_idx] = data
+                        else:
+                            dead.add(ch_idx)  # EOF sentinel
+                    except _queue.Empty:
+                        dead.add(ch_idx)
+
+                live -= dead
 
                 if not raw:
                     logger.warning("All channel procs ended unexpectedly")
@@ -159,4 +203,5 @@ class SoundscapeEngine:
                     p.kill()
                 except Exception:
                     pass
+            amp_disable()
             logger.info("SoundscapeEngine thread finished")

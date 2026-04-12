@@ -101,6 +101,13 @@ async def music_start(req: Request):
     return {"playing": True, "track": rel, "volume": volume}
 
 
+@app.post("/music/volume")
+async def music_volume(req: Request):
+    body = await req.json()
+    music_player.set_volume(float(body.get("volume", 0.8)))
+    return {"volume": body.get("volume")}
+
+
 @app.post("/music/stop")
 def music_stop():
     music_player.stop()

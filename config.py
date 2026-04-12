@@ -7,7 +7,7 @@ AUDIO_CHUNK         = 1024
 AUDIO_FORMAT        = pyaudio.paInt16
 AUDIO_CHANNELS      = 1
 AUDIO_INPUT_DEVICE  = None  # device index for I2S mic (e.g. 2); None = default
-AUDIO_OUTPUT_DEVICE = 1  # device index for I2S speaker (e.g. 2); None = default
+AUDIO_OUTPUT_DEVICE = 1     # snd_rpi_hifiberry_dac (hw:1,0) — I2S amp
 
 AUDIO_EXTENSIONS = frozenset({".flac", ".mp3", ".ogg", ".wav", ".m4a", ".aac"})
 
