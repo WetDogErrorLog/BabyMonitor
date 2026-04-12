@@ -26,16 +26,35 @@ playback_lock   = threading.Lock()
 
 # ── Startup / shutdown ────────────────────────────────────────────────────
 
+def amp_enable():
+    """Drive SD pin high — enables the MAX98357A amp."""
+    try:
+        subprocess.run(["raspi-gpio", "set", str(SD_PIN), "dh"],
+                       check=True, capture_output=True)
+    except Exception as e:
+        logger.warning(f"amp_enable failed: {e}")
+
+
+def amp_disable():
+    """Drive SD pin low — mutes the MAX98357A amp (eliminates idle hum)."""
+    try:
+        subprocess.run(["raspi-gpio", "set", str(SD_PIN), "dl"],
+                       check=True, capture_output=True)
+    except Exception as e:
+        logger.warning(f"amp_disable failed: {e}")
+
+
 def start_audio():
     global playback_stream
     try:
+        # Configure pin as output, start low (amp muted until playback begins)
         subprocess.run(
-            ["raspi-gpio", "set", str(SD_PIN), "op", "dh"],
+            ["raspi-gpio", "set", str(SD_PIN), "op", "dl"],
             check=True, capture_output=True,
         )
-        logger.info(f"SD pin raised (GPIO{SD_PIN} high — amp enabled)")
+        logger.info(f"SD pin configured (GPIO{SD_PIN} output, low — amp muted)")
     except Exception as e:
-        logger.warning(f"Could not set SD pin: {e}")
+        logger.warning(f"Could not configure SD pin: {e}")
 
     playback_stream = pa.open(
         format=AUDIO_FORMAT,
