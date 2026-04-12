@@ -1,4 +1,4 @@
-# NightWatch Baby Monitor — Setup Guide
+# Mother Duck Baby Monitor — Setup Guide
 
 ## Prerequisites
 
@@ -110,7 +110,7 @@ sudo nano /etc/systemd/system/baby-monitor.service
 Paste:
 ```ini
 [Unit]
-Description=NightWatch Baby Monitor
+Description=Mother Duck Baby Monitor
 After=network.target
 
 [Service]

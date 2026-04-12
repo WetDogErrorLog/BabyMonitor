@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shepherd</title>
+<title>Mother Duck</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: system-ui, sans-serif; background: #111; color: #ddd; height: 100vh; display: flex; flex-direction: column; }
@@ -19,8 +19,19 @@ main { flex: 1; display: flex; min-height: 0; }
 .group-title { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: #555; }
 .row { display: flex; justify-content: space-between; align-items: center; font-size: .9rem; }
 input[type=range] { width: 100%; accent-color: #5a5; }
+select { width: 100%; background: #222; border: 1px solid #444; color: #ddd; border-radius: 4px; padding: .4rem .5rem; font-size: .85rem; }
 button { padding: .6rem; background: #222; border: 1px solid #444; color: #ddd; border-radius: 4px; cursor: pointer; font-size: .85rem; user-select: none; touch-action: none; width: 100%; }
 button.active { background: #1c2e1c; border-color: #5a5; color: #5a5; }
+.btn-row { display: flex; gap: .4rem; }
+.btn-row button { flex: 1; }
+.sc-grid { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-start; }
+.sc-btn { width: 62px; height: 62px; border-radius: 50%; border: 2px solid #444; background: #1a1a1a; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: .6rem; color: #666; overflow: hidden; transition: border-color .15s, box-shadow .15s; padding: 0; text-align: center; line-height: 1.2; }
+.sc-btn:hover { border-color: #666; }
+.sc-btn.active { border-color: #5a5; box-shadow: 0 0 10px rgba(85,170,85,.45); color: #5a5; }
+.sc-btn img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.sc-ch { display: flex; align-items: center; gap: .4rem; font-size: .75rem; color: #777; }
+.sc-ch span { width: 4.5rem; flex-shrink: 0; }
+.sc-ch input { flex: 1; }
 .stat { display: flex; justify-content: space-between; font-size: .82rem; }
 .stat span:first-child { color: #666; }
 #log { font-size: .72rem; font-family: monospace; flex: 1; overflow-y: auto; color: #555; }
@@ -37,7 +48,7 @@ button.active { background: #1c2e1c; border-color: #5a5; color: #5a5; }
 <body>
 
 <header>
-  <h1>Shepherd</h1>
+  <h1>Mother Duck</h1>
   <span id="badge">Connecting…</span>
 </header>
 
@@ -57,6 +68,27 @@ button.active { background: #1c2e1c; border-color: #5a5; color: #5a5; }
       <label class="row">Listen <input type="checkbox" id="listen" checked></label>
       <input type="range" id="volume" min="0" max="1" step="0.05" value="0.8">
       <button id="ptt">Hold to Talk</button>
+    </div>
+
+    <div class="group">
+      <div class="group-title">Music</div>
+      <select id="music-track"><option value="">— select track —</option></select>
+      <label class="row">Volume <input type="range" id="music-vol" min="0" max="1" step="0.05" value="0.8" style="width:110px"></label>
+      <div class="btn-row">
+        <button id="music-play">▶ Play</button>
+        <button id="music-stop">■ Stop</button>
+      </div>
+      <div class="stat"><span>Now</span><span id="music-now" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px">—</span></div>
+    </div>
+
+    <div class="group">
+      <div class="group-title">Soundscape</div>
+      <div class="sc-grid" id="sc-grid"></div>
+      <div id="sc-channels" style="display:none">
+        <div class="stat" style="margin:.4rem 0 .3rem"><span id="sc-name" style="color:#aaa;font-size:.8rem"></span></div>
+        <div id="sc-sliders"></div>
+        <button id="sc-stop" style="margin-top:.4rem">■ Stop</button>
+      </div>
     </div>
 
     <div class="group">
@@ -222,19 +254,199 @@ document.getElementById('feed').addEventListener('error', () => {
 
 setInterval(async () => {
   try {
-    const d = await (await fetch('/status')).json();
+    const [cam, music, sc] = await Promise.all([
+      fetch('/status').then(r => r.json()),
+      fetch('/music/status').then(r => r.json()),
+      fetch('/soundscape/status').then(r => r.json()),
+    ]);
+    // Camera / IR
     const ir = document.getElementById('ir');
-    if (d.ir_mode !== ir.checked) {
-      ir.checked = d.ir_mode;
-      document.getElementById('s-mode').textContent = d.ir_mode ? 'Night' : 'Day';
+    if (cam.ir_mode !== ir.checked) {
+      ir.checked = cam.ir_mode;
+      document.getElementById('s-mode').textContent = cam.ir_mode ? 'Night' : 'Day';
+    }
+    // Music now-playing
+    const nowEl = document.getElementById('music-now');
+    if (music.track) {
+      const name = music.track.path.split('/').pop().replace(/\.[^.]+$/, '');
+      nowEl.textContent = name;
+    } else {
+      nowEl.textContent = '—';
+    }
+    // Soundscape — sync if server state diverges (e.g. after restart)
+    if (sc.set_name !== scActiveSet) {
+      scActiveSet    = sc.set_name     || null;
+      scVolumes      = sc.volumes      || Array(10).fill(0.8);
+      scChannelNames = sc.channel_names || Array(10).fill(0).map((_, i) => `Ch ${i}`);
+      renderScGrid();
+      renderScChannels();
     }
   } catch {}
 }, 5000);
 
+// ── Music ─────────────────────────────────────────────────────────────────
+
+async function fetchMusic() {
+  try {
+    const { tracks } = await (await fetch('/music/tracks')).json();
+    const sel = document.getElementById('music-track');
+    // Group by folder (Artist/Album) using optgroups
+    const groups = {};
+    tracks.forEach(t => {
+      const parts = t.path.split('/');
+      const folder = parts.length > 1 ? parts.slice(0, -1).join(' / ') : '—';
+      (groups[folder] = groups[folder] || []).push(t);
+    });
+    Object.keys(groups).sort().forEach(folder => {
+      const grp = document.createElement('optgroup');
+      grp.label = folder;
+      groups[folder].forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t.path;
+        opt.textContent = t.name;
+        grp.appendChild(opt);
+      });
+      sel.appendChild(grp);
+    });
+    log(`Music library: ${tracks.length} track(s)`, 'ok');
+  } catch { log('Music library unavailable', 'warn'); }
+}
+
+document.getElementById('music-play').addEventListener('click', async () => {
+  const path = document.getElementById('music-track').value;
+  if (!path) return;
+  const volume = parseFloat(document.getElementById('music-vol').value);
+  try {
+    const d = await (await fetch('/music/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, volume }),
+    })).json();
+    const name = path.split('/').pop().replace(/\.[^.]+$/, '');
+    document.getElementById('music-now').textContent = name;
+    log('Music: ' + name, 'ok');
+  } catch { log('Music start failed', 'err'); }
+});
+
+document.getElementById('music-stop').addEventListener('click', async () => {
+  await fetch('/music/stop', { method: 'POST' });
+  document.getElementById('music-now').textContent = '—';
+  log('Music stopped', 'warn');
+});
+
+// ── Soundscape ────────────────────────────────────────────────────────────
+
+let scActiveSet     = null;    // name of the active set, or null
+let scVolumes       = Array(10).fill(0.8);
+let scChannelNames  = Array(10).fill(0).map((_, i) => `Ch ${i}`);
+let scSets          = [];      // [{name, has_icon}] from server
+
+async function fetchSoundscapes() {
+  try {
+    const { sets } = await (await fetch('/soundscape/sets')).json();
+    scSets = sets;
+    renderScGrid();
+    if (sets.length) log(`Soundscapes: ${sets.length} set(s)`, 'ok');
+  } catch { log('Soundscapes unavailable', 'warn'); }
+}
+
+function renderScGrid() {
+  const grid = document.getElementById('sc-grid');
+  grid.innerHTML = '';
+  scSets.forEach(set => {
+    const btn = document.createElement('button');
+    btn.className = 'sc-btn' + (scActiveSet === set.name ? ' active' : '');
+    btn.dataset.name = set.name;
+    btn.title = set.name;
+    if (set.has_icon) {
+      const img = document.createElement('img');
+      img.src = `/soundscape/icon/${encodeURIComponent(set.name)}`;
+      img.alt = set.name;
+      btn.appendChild(img);
+    } else {
+      btn.textContent = set.name.replace(/_/g, ' ');
+    }
+    btn.addEventListener('click', () => clickScSet(set.name));
+    grid.appendChild(btn);
+  });
+}
+
+function renderScChannels() {
+  const panel = document.getElementById('sc-channels');
+  if (!scActiveSet) { panel.style.display = 'none'; return; }
+  panel.style.display = '';
+  document.getElementById('sc-name').textContent = scActiveSet.replace(/_/g, ' ');
+  const sliders = document.getElementById('sc-sliders');
+  sliders.innerHTML = '';
+  for (let i = 0; i < 10; i++) {
+    const row = document.createElement('div');
+    row.className = 'sc-ch';
+    const label = document.createElement('span');
+    label.textContent = scChannelNames[i];
+    const slider = document.createElement('input');
+    slider.type = 'range'; slider.min = 0; slider.max = 1; slider.step = 0.05;
+    slider.value = scVolumes[i];
+    slider.dataset.ch = i;
+    slider.addEventListener('change', async () => {
+      scVolumes[parseInt(slider.dataset.ch)] = parseFloat(slider.value);
+      try {
+        await fetch('/soundscape/volumes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ volumes: scVolumes }),
+        });
+      } catch { log('Volume update failed', 'err'); }
+    });
+    row.appendChild(label);
+    row.appendChild(slider);
+    sliders.appendChild(row);
+  }
+}
+
+async function clickScSet(name) {
+  if (scActiveSet === name) {
+    // Clicking the active set stops it
+    try {
+      await fetch('/soundscape/stop', { method: 'POST' });
+      scActiveSet = null;
+      scVolumes   = Array(10).fill(0.8);
+      renderScGrid();
+      renderScChannels();
+      log('Soundscape stopped', 'warn');
+    } catch { log('Stop failed', 'err'); }
+  } else {
+    // Start a new set with default volumes
+    try {
+      const d = await (await fetch('/soundscape/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, volumes: scVolumes }),
+      })).json();
+      scActiveSet    = d.set_name;
+      scVolumes      = d.volumes       || Array(10).fill(0.8);
+      scChannelNames = d.channel_names || Array(10).fill(0).map((_, i) => `Ch ${i}`);
+      renderScGrid();
+      renderScChannels();
+      log('Soundscape: ' + name.replace(/_/g, ' '), 'ok');
+    } catch { log('Soundscape start failed', 'err'); }
+  }
+}
+
+document.getElementById('sc-stop').addEventListener('click', async () => {
+  await fetch('/soundscape/stop', { method: 'POST' });
+  scActiveSet = null;
+  scVolumes   = Array(10).fill(0.8);
+  renderScGrid();
+  renderScChannels();
+  log('Soundscape stopped', 'warn');
+});
+
 // ── Boot ──────────────────────────────────────────────────────────────────
 
-log('Shepherd starting…', 'ok');
+log('Mother Duck starting…', 'ok');
 connect();
+fetchMusic();
+fetchSoundscapes();  // loads set list and renders circle buttons
 </script>
 </body>
 </html>

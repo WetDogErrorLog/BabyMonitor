@@ -1,202 +1,58 @@
 """
-Shepherd Baby Monitor Server
+Mother Duck Baby Monitor — main server
 Run with: uvicorn server:app --host 0.0.0.0 --port 8000
-
-To find audio device indices:
-  python3 -c "import pyaudio; p=pyaudio.PyAudio(); [print(i, p.get_device_info_by_index(i)['name']) for i in range(p.get_device_count())]"
 """
 
 import asyncio
-import io
 import logging
+import os
 import threading
-import time
 from contextlib import asynccontextmanager
 
-import pyaudio
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, StreamingResponse
-from picamera2 import Picamera2
-from picamera2.encoders import MJPEGEncoder
-from picamera2.outputs import FileOutput
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+
+import audio
+import camera as cam
+from config import MUSIC_DIR, SOUNDSCAPE_DIR
+from lighting import LightMode, get_mode as get_light_mode, set_mode as set_light_mode
+from soundscape import music_player, scan_music
+from soundscape_engine import SoundscapeEngine
+from soundscape_engine.discovery import scan_sets
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
+# ── Shared state ──────────────────────────────────────────────────────────
 
-AUDIO_RATE          = 16000
-AUDIO_CHUNK         = 1024
-AUDIO_FORMAT        = pyaudio.paInt16
-AUDIO_CHANNELS      = 1
-AUDIO_INPUT_DEVICE  = None  # set to device index for I2S mic, e.g. 2
-AUDIO_OUTPUT_DEVICE = None  # set to device index for I2S speaker, e.g. 2
-
-# ---------------------------------------------------------------------------
-# Global state
-# ---------------------------------------------------------------------------
-
-camera: Picamera2 | None = None
-ir_mode: bool = False
-
-audio = pyaudio.PyAudio()
-audio_clients: list[WebSocket] = []
-audio_lock = asyncio.Lock()
-
-playback_stream = None
-playback_lock   = threading.Lock()
+stream_output     = cam.MJPEGOutput()
+_camera: cam.Picamera2 | None = None
+_ir_mode          = False
+soundscape_engine = SoundscapeEngine()
 
 
-# ---------------------------------------------------------------------------
-# MJPEG output
-# ---------------------------------------------------------------------------
-
-class MJPEGOutput(io.BufferedIOBase):
-    def __init__(self):
-        self.frame: bytes | None = None
-        self.condition = threading.Condition()
-
-    def write(self, buf: bytes):
-        with self.condition:
-            self.frame = buf
-            self.condition.notify_all()
-
-
-stream_output = MJPEGOutput()
-
-
-def mjpeg_frame_generator():
-    while True:
-        with stream_output.condition:
-            stream_output.condition.wait()
-            frame = stream_output.frame
-        yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
-
-
-# ---------------------------------------------------------------------------
-# Camera
-# ---------------------------------------------------------------------------
-
-def start_camera():
-    global camera
-    camera = Picamera2()
-    config = camera.create_video_configuration(
-        main={"size": (1280, 720), "format": "RGB888"},
-        controls={"FrameRate": 30},
-    )
-    camera.configure(config)
-    camera.start_recording(MJPEGEncoder(), FileOutput(stream_output))
-    logger.info("Camera started")
-
-
-def apply_ir_mode(enabled: bool):
-    global ir_mode
-    ir_mode = enabled
-    if camera is None:
-        return
-    if enabled:
-        camera.set_controls({
-            "AwbEnable": False,
-            "ColourGains": (1.0, 1.0),
-            "AeEnable": True,
-            "Brightness": 0.1,
-            "Contrast": 1.2,
-        })
-        # GPIO.output(IR_LED_PIN, GPIO.HIGH)
-    else:
-        camera.set_controls({
-            "AwbEnable": True,
-            "AeEnable": True,
-            "Brightness": 0.0,
-            "Contrast": 1.0,
-        })
-        # GPIO.output(IR_LED_PIN, GPIO.LOW)
-    logger.info(f"IR mode {'enabled' if enabled else 'disabled'}")
-
-
-# ---------------------------------------------------------------------------
-# Audio
-# ---------------------------------------------------------------------------
-
-def start_audio():
-    global playback_stream
-    playback_stream = audio.open(
-        format=AUDIO_FORMAT,
-        channels=AUDIO_CHANNELS,
-        rate=AUDIO_RATE,
-        output=True,
-        output_device_index=AUDIO_OUTPUT_DEVICE,
-        frames_per_buffer=AUDIO_CHUNK,
-    )
-    logger.info("Audio playback ready")
-
-
-def audio_capture_thread(loop: asyncio.AbstractEventLoop):
-    stream = audio.open(
-        format=AUDIO_FORMAT,
-        channels=AUDIO_CHANNELS,
-        rate=AUDIO_RATE,
-        input=True,
-        input_device_index=AUDIO_INPUT_DEVICE,
-        frames_per_buffer=AUDIO_CHUNK,
-    )
-    logger.info("Audio capture started")
-    while True:
-        try:
-            data = stream.read(AUDIO_CHUNK, exception_on_overflow=False)
-            if audio_clients:
-                asyncio.run_coroutine_threadsafe(broadcast_audio(data), loop)
-        except Exception as e:
-            logger.error(f"Audio capture error: {e}")
-            time.sleep(0.1)
-
-
-async def broadcast_audio(data: bytes):
-    async with audio_lock:
-        dead = []
-        for ws in audio_clients:
-            try:
-                await ws.send_bytes(data)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            audio_clients.remove(ws)
-
-
-def write_playback(data: bytes):
-    with playback_lock:
-        if playback_stream:
-            playback_stream.write(data)
-
-
-# ---------------------------------------------------------------------------
-# App lifecycle
-# ---------------------------------------------------------------------------
+# ── App lifecycle ─────────────────────────────────────────────────────────
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    start_camera()
-    start_audio()
+    global _camera
+    _camera = cam.start_camera(stream_output)
+    audio.start_audio()
     loop = asyncio.get_event_loop()
-    threading.Thread(target=audio_capture_thread, args=(loop,), daemon=True).start()
+    threading.Thread(target=audio.audio_capture_thread, args=(loop,), daemon=True).start()
     yield
-    if camera:
-        camera.stop_recording()
-        camera.close()
-    if playback_stream:
-        playback_stream.stop_stream()
-        playback_stream.close()
-    audio.terminate()
+    music_player.stop()
+    soundscape_engine.stop()
+    if _camera:
+        _camera.stop_recording()
+        _camera.close()
+    audio.stop_audio()
 
 
-app = FastAPI(title="Shepherd", lifespan=lifespan)
+app = FastAPI(title="Mother Duck", lifespan=lifespan)
 
 
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
+# ── Core routes ───────────────────────────────────────────────────────────
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
@@ -207,39 +63,148 @@ async def root():
 @app.get("/stream")
 def video_stream():
     return StreamingResponse(
-        mjpeg_frame_generator(),
+        cam.mjpeg_frame_generator(stream_output),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
 
 
 @app.get("/status")
 def status():
-    return {"ir_mode": ir_mode, "camera_running": camera is not None}
+    return {"ir_mode": _ir_mode, "camera_running": _camera is not None}
 
 
 @app.post("/ir/{state}")
 def toggle_ir(state: str):
-    apply_ir_mode(state.lower() in ("on", "true", "1"))
-    return {"ir_mode": ir_mode}
+    global _ir_mode
+    _ir_mode = cam.apply_ir_mode(_camera, state.lower() in ("on", "true", "1"))
+    return {"ir_mode": _ir_mode}
 
 
-# ---------------------------------------------------------------------------
-# WebSocket: two-way audio
-# ---------------------------------------------------------------------------
+# ── Music routes ──────────────────────────────────────────────────────────
+
+@app.get("/music/tracks")
+def music_tracks():
+    return {"tracks": scan_music()}
+
+
+@app.post("/music/start")
+async def music_start(req: Request):
+    body     = await req.json()
+    rel      = body.get("path", "")
+    volume   = float(body.get("volume", 0.8))
+    abs_path = os.path.abspath(os.path.join(MUSIC_DIR, rel))
+    if not abs_path.startswith(os.path.abspath(MUSIC_DIR) + os.sep):
+        return Response(status_code=400, content="Invalid path")
+    if not os.path.isfile(abs_path):
+        return Response(status_code=404, content="Track not found")
+    music_player.start([(abs_path, volume)], loop=False)
+    return {"playing": True, "track": rel, "volume": volume}
+
+
+@app.post("/music/stop")
+def music_stop():
+    music_player.stop()
+    return {"playing": False}
+
+
+@app.get("/music/status")
+def music_status():
+    s = music_player.status()
+    tracks = []
+    for t in s["tracks"]:
+        try:
+            rel = os.path.relpath(t["path"], MUSIC_DIR)
+        except ValueError:
+            rel = t["path"]
+        tracks.append({"path": rel, "volume": t["volume"]})
+    return {"playing": s["playing"], "track": tracks[0] if tracks else None}
+
+
+# ── Soundscape routes ─────────────────────────────────────────────────────
+
+@app.get("/soundscape/sets")
+def soundscape_sets():
+    return {"sets": scan_sets(SOUNDSCAPE_DIR)}
+
+
+@app.get("/soundscape/icon/{name}")
+def soundscape_icon(name: str):
+    if os.sep in name or ".." in name or "/" in name:
+        return Response(status_code=400)
+    path = os.path.join(SOUNDSCAPE_DIR, name + ".svg")
+    if not os.path.isfile(path):
+        return Response(status_code=404)
+    return FileResponse(path, media_type="image/svg+xml")
+
+
+@app.post("/soundscape/start")
+async def soundscape_start(req: Request):
+    """Load a set by name and begin playback with optional initial volumes."""
+    body    = await req.json()
+    name    = body.get("name", "")
+    volumes = body.get("volumes")  # optional list[float] of length 10
+
+    if os.sep in name or ".." in name or "/" in name:
+        return Response(status_code=400, content="Invalid name")
+    set_dir = os.path.join(SOUNDSCAPE_DIR, name)
+    if not os.path.isdir(set_dir):
+        return Response(status_code=404, content="Set not found")
+
+    soundscape_engine.start(name, set_dir, volumes)
+    return soundscape_engine.status()
+
+
+@app.post("/soundscape/stop")
+def soundscape_stop():
+    soundscape_engine.stop()
+    return {"playing": False, "set_name": None, "volumes": [0.0] * 10}
+
+
+@app.post("/soundscape/volumes")
+async def soundscape_volumes(req: Request):
+    """Update all 10 channel volumes live without restarting playback."""
+    body    = await req.json()
+    volumes = body.get("volumes", [])
+    soundscape_engine.set_volumes(volumes)
+    return soundscape_engine.status()
+
+
+@app.get("/soundscape/status")
+def soundscape_status():
+    return soundscape_engine.status()
+
+
+# ── Lighting routes (stub) ────────────────────────────────────────────────
+
+@app.post("/lighting/{mode}")
+def lighting_set(mode: str):
+    try:
+        set_light_mode(LightMode(mode.lower()))
+        return {"mode": get_light_mode().value}
+    except ValueError:
+        return Response(status_code=400, content=f"Unknown mode: {mode}")
+
+
+@app.get("/lighting/status")
+def lighting_status():
+    return {"mode": get_light_mode().value}
+
+
+# ── WebSocket: two-way audio (PTT) ────────────────────────────────────────
 
 @app.websocket("/audio")
 async def audio_ws(ws: WebSocket):
     await ws.accept()
-    audio_clients.append(ws)
-    logger.info(f"Audio client connected ({len(audio_clients)} total)")
+    audio.audio_clients.append(ws)
+    logger.info(f"Audio client connected ({len(audio.audio_clients)} total)")
     loop = asyncio.get_event_loop()
     try:
         while True:
             data = await ws.receive_bytes()
-            loop.run_in_executor(None, write_playback, data)
+            loop.run_in_executor(None, audio.write_playback, data)
     except WebSocketDisconnect:
         pass
     finally:
-        if ws in audio_clients:
-            audio_clients.remove(ws)
-        logger.info(f"Audio client disconnected ({len(audio_clients)} total)")
+        if ws in audio.audio_clients:
+            audio.audio_clients.remove(ws)
+        logger.info(f"Audio client disconnected ({len(audio.audio_clients)} total)")
