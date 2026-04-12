@@ -99,6 +99,10 @@ class MixerPlayer:
     @staticmethod
     def _run(tracks: list[tuple[str, float]], loop: bool, stop_ev: threading.Event,
              vol_scale: list):
+        # Write silence to flush the I2S pipeline before enabling amp — prevents start pop
+        silence = bytes(AUDIO_CHUNK * 2)
+        for _ in range(4):
+            write_playback(silence)
         amp_enable()
         try:
             chunk = AUDIO_CHUNK * 2

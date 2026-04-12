@@ -125,7 +125,7 @@ class SoundscapeEngine:
              stop_ev: threading.Event):
         procs:  dict[int, subprocess.Popen]  = {}
         queues: dict[int, _queue.Queue]      = {}
-        chunk = AUDIO_CHUNK * 2  # bytes (int16 = 2 bytes/sample)
+        chunk = AUDIO_CHUNK * 8  # 256ms chunks — gives Pi headroom for 10 ogg decoders
 
         try:
             for ch_idx, a, b in active_channels:
@@ -162,28 +162,26 @@ class SoundscapeEngine:
             live = set(queues.keys())
 
             while not stop_ev.is_set() and live:
-                # Non-blocking drain: reader threads keep queues filled in parallel
+                # Blocking get per channel — queues pre-filled by reader threads so
+                # each get returns immediately in normal operation.
                 raw:  dict[int, bytes] = {}
                 dead: set[int]         = set()
 
                 for ch_idx in live:
                     try:
-                        data = queues[ch_idx].get_nowait()
+                        data = queues[ch_idx].get(timeout=0.5)
                         if data:
                             raw[ch_idx] = data
                         else:
                             dead.add(ch_idx)  # EOF sentinel
                     except _queue.Empty:
-                        pass
+                        dead.add(ch_idx)
 
                 live -= dead
 
                 if not raw:
-                    if live:
-                        time.sleep(0.001)  # yield briefly; reader threads will fill queues
-                    else:
-                        logger.warning("All channel procs ended unexpectedly")
-                    continue
+                    logger.warning("All channel procs ended unexpectedly")
+                    break
 
                 # Snapshot volumes under lock (fast — just a list copy)
                 with self._lock:
