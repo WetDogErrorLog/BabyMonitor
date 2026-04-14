@@ -13,7 +13,7 @@ AUDIO_EXTENSIONS = frozenset({".flac", ".mp3", ".ogg", ".wav", ".m4a", ".aac"})
 
 # ── Media directories ─────────────────────────────────────────────────────
 
-MUSIC_DIR      = "/mnt/turtle_share/streamable_media/Music"  # one track at a time
+MUSIC_DIR      = "/home/joe/music"  # one track at a time
 SOUNDSCAPE_DIR = "/home/joe/soundscapes"                     # stackable looping layers
 
 # ── GPIO pins ─────────────────────────────────────────────────────────────
