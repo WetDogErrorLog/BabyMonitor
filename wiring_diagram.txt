@@ -1,97 +1,58 @@
 
 ================================================================================
-  BABY MONITOR WIRING — Raspberry Pi 3B + ICS-43434 + MAX98357A + IR Board
+  BABY MONITOR WIRING — Raspberry Pi 3B+ + INMP441 + MAX98357A + OV5647 IR
 ================================================================================
 
-POWER RAILS
-───────────
-  Pi Pin 1  (3.3V) ─────────────────────────── ICS-43434 VDD
-  Pi Pin 2  (5V)   ──┬──────────────────────── MAX98357A VIN
-                     └──────────────────────── IR LED board VCC
-  Pi Pin 6  (GND)  ──┬──────────────────────── ICS-43434 GND
-                     ├──────────────────────── MAX98357A GND
-                     └──────────────────────── IR LED board GND
+PIN-BY-PIN CONNECTIONS
+───────────────────────────────────────────────────────────────────────────────
 
+  Pi Pin │ GPIO   │ MAX98357A (Amp)       │ INMP441 (Mic)
+  ───────┼────────┼───────────────────────┼──────────────────────────
+   1     │ 3.3V   │ —                     │ VDD
+   2     │ 5V     │ VIN                   │ —
+   6     │ GND    │ GND                   │ GND + L/R
+   11    │ GPIO17 │ SD_MODE               │ —
+   12    │ GPIO18 │ BCLK                  │ SCK
+   35    │ GPIO19 │ LRC                   │ WS
+   38    │ GPIO20 │ —                     │ SD  (mic → Pi)
+   40    │ GPIO21 │ DIN  (Pi → amp)       │ —
+  CSI    │ —      │ —                     │ —
+  ───────┴────────┴───────────────────────┴──────────────────────────
+  Amp OUT+ / OUT-  →  Speaker + / −
 
-I2S CLOCK BUS  (shared by mic and amp)
-───────────────────────────────────────
-  Pi Pin 12 (BCK  / GPIO18) ──┬─────────────── ICS-43434 SCK
-                              └─────────────── MAX98357A BCLK
-
-  Pi Pin 35 (LRCK / GPIO19) ──┬─────────────── ICS-43434 WS
-                              └─────────────── MAX98357A LRC
-
-
-DATA LINES  (each device has its own)
-───────────────────────────────────────
-  Pi Pin 38 (DIN  / GPIO20) ────────────────── MAX98357A DIN    (Pi → amp)
-  Pi Pin 40 (DOUT / GPIO21) ────────────────── ICS-43434 SD     (mic → Pi)
-  Pi Pin 11 (GPIO17)        ────────────────── MAX98357A SD_MODE (pull high = always on)
-
-
-CAMERA
-───────────────────────────────────────
-  Pi CSI port ──────────────────────── Pi IR Camera (ribbon cable, no GPIO)
-
-
-IR LED BOARD  (passive, no control pin needed)
-───────────────────────────────────────
-  5V + GND only — board powers on with the Pi
-
+  Notes:
+  - Pins 12 + 35 (BCK/LRCK) fan out to both devices via breadboard
+  - IR LED board: 5V (Pin 2) + GND (Pin 6), no control pin needed
+  - OV5647 IR camera: CSI ribbon cable, no GPIO
 
 
 ================================================================================
-  PHYSICAL LAYOUT  (breadboard view)
+  DEVICE PINOUTS
 ================================================================================
 
-  Pi GPIO header (left edge = pin 1)
-  ┌─────────────────────────────────────────────────┐
-  │  [1] 3.3V  [2] 5V                               │
-  │  [6] GND   [11] GPIO17  [12] BCK                │
-  │            [35] LRCK    [38] DIN   [40] DOUT    │
-  │                         [CSI port — ribbon]     │
-  └─────────────────────────────────────────────────┘
-        │     │        │       │          │     │
-        │     │        │       └──────────┼─────┼──── ICS-43434
-        │     │        │                 │     │
-        │     │        └─────────────────┼─────┼──── MAX98357A
-        │     │                         │     │
-        │     └─ 5V ──────────┬─────────┘     │
-        │                     └── IR board     │
-        └─ 3.3V ─── ICS-43434 VDD             │
-                                               │
-                                        (GND rail, common)
-
-
-================================================================================
-  ICS-43434 PINOUT
-================================================================================
-
+  INMP441 (microphone)
   ┌──────────────┐
-  │  ICS-43434   │
+  │  INMP441     │
   │              │
   │  VDD ────────┼──── Pi Pin 1  (3.3V)
   │  GND ────────┼──── Pi Pin 6  (GND)
-  │  SCK ────────┼──── Pi Pin 12 (BCK)
-  │  WS  ────────┼──── Pi Pin 35 (LRCK)
-  │  SD  ────────┼──── Pi Pin 40 (DOUT)
-  │  L/R ────────┼──── GND       (sets left channel)
+  │  SCK ────────┼──── Pi Pin 12 (GPIO18 / BCK)
+  │  WS  ────────┼──── Pi Pin 35 (GPIO19 / LRCK)
+  │  SD  ────────┼──── Pi Pin 38 (GPIO20 / DIN)   mic data out → Pi
+  │  L/R ────────┼──── GND                         left channel
   └──────────────┘
 
-
-================================================================================
-  MAX98357A PINOUT
-================================================================================
-
+  MAX98357A (I2S amp)
   ┌──────────────┐
   │  MAX98357A   │
   │              │
   │  VIN  ───────┼──── Pi Pin 2  (5V)
   │  GND  ───────┼──── Pi Pin 6  (GND)
-  │  BCLK ───────┼──── Pi Pin 12 (BCK)
-  │  LRC  ───────┼──── Pi Pin 35 (LRCK)
-  │  DIN  ───────┼──── Pi Pin 38 (DIN)
-  │  SD   ───────┼──── Pi Pin 11 (GPIO17)   ← pull HIGH or leave floating for always-on
+  │  BCLK ───────┼──── Pi Pin 12 (GPIO18 / BCK)
+  │  LRC  ───────┼──── Pi Pin 35 (GPIO19 / LRCK)
+  │  DIN  ───────┼──── Pi Pin 40 (GPIO21 / DOUT)  Pi audio → amp   ← NOT Pin 38
+  │  SD   ───────┼──── Pi Pin 11 (GPIO17)          driven HIGH by server at startup
+  │  GAIN        │     (leave unconnected = 9 dB gain)
   │              │
   │  OUT+ ───────┼──── Speaker (+)
   │  OUT- ───────┼──── Speaker (−)
@@ -99,53 +60,60 @@ IR LED BOARD  (passive, no control pin needed)
 
 
 ================================================================================
-  RESISTOR NOTE  (use your kit)
+  BREADBOARD LAYOUT
 ================================================================================
 
-  MAX98357A SD_MODE pin:
-    - Float or tie HIGH (3.3V via 100kΩ resistor) = amp always on
-    - Tie LOW = amp muted / shutdown
-    - Driven by GPIO17 in software = software mute control  ← recommended
+  Use the breadboard to fan out the shared I2S clock lines to both devices.
 
-  ICS-43434 L/R pin:
-    - GND = left channel (I2S)
-    - 3.3V = right channel
-    - Tie to GND unless you have two mics for stereo
+  Suggested layout:
+    Row A  ── BCK  (Pi Pin 12) ──► MAX98357A BCLK, INMP441 SCK
+    Row B  ── LRCK (Pi Pin 35) ──► MAX98357A LRC,  INMP441 WS
+    +rail  ── 3.3V (Pi Pin 1)  ──► INMP441 VDD
+    +rail  ── 5V   (Pi Pin 2)  ──► MAX98357A VIN, IR board VCC
+    −rail  ── GND  (Pi Pin 6)  ──► all GNDs, INMP441 L/R
+
+  Data lines run point-to-point (no breadboard rows needed):
+    Pi Pin 38 → INMP441 SD
+    Pi Pin 40 → MAX98357A DIN
+    Pi Pin 11 → MAX98357A SD_MODE
 
 
 ================================================================================
-  /boot/config.txt  (add these lines)
+  /boot/config.txt  (required overlays)
 ================================================================================
 
-  # Enable I2S interface
   dtparam=i2s=on
+  dtoverlay=googlevoicehat-soundcard    # or: rpi-proto, check aplay -l after boot
 
-  # ICS-43434 microphone
-  dtoverlay=i2s-mems-mic
-
-  # MAX98357A speaker amp (I2S DAC)
-  dtoverlay=hifiberry-dac
+  # If using hifiberry-dac for the amp separately:
+  # dtoverlay=hifiberry-dac
 
 
 ================================================================================
-  QUICK LOOPBACK TEST
+  QUICK TEST COMMANDS
 ================================================================================
 
-  # Record 5 seconds from mic
+  # Enable amp (server does this automatically at startup)
+  raspi-gpio set 17 op dh
+
+  # Test amp — play noise through speaker
+  aplay -D plughw:1,0 -f S16_LE -r 44100 -c 2 /dev/urandom
+
+  # Test mic — record 5 seconds
   arecord -D plughw:1,0 -f S32_LE -r 16000 -c 1 -d 5 test.wav
 
-  # Play back through speaker
+  # Play back recording through amp
   aplay -D plughw:0,0 test.wav
 
 
 ================================================================================
-  WIRE COLOURS  (suggested)
+  WIRE COLOUR SUGGESTIONS
 ================================================================================
 
   RED    → 3.3V / 5V power
   BLACK  → GND
-  YELLOW → BCK  (I2S clock)
-  GREEN  → LRCK (I2S word select)
-  BLUE   → DOUT (mic data out → Pi)
-  WHITE  → DIN  (Pi data out → amp)
-  ORANGE → GPIO17 (SD_MODE)
+  YELLOW → BCK  / SCK  (I2S bit clock)
+  GREEN  → LRCK / WS   (I2S word select)
+  BLUE   → GPIO20       (mic SD out → Pi)
+  WHITE  → GPIO21       (Pi DOUT → amp DIN)
+  ORANGE → GPIO17       (amp SD_MODE)
