@@ -91,7 +91,7 @@ class MixerPlayer:
     def _open_proc(path: str) -> subprocess.Popen:
         return subprocess.Popen(
             ["sox", path, "-t", "raw", "-r", str(AUDIO_RATE),
-             "-e", "signed", "-b", "16", "-c", "1", "-"],
+             "-e", "signed", "-b", "32", "-c", "2", "-"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
@@ -100,12 +100,12 @@ class MixerPlayer:
     def _run(tracks: list[tuple[str, float]], loop: bool, stop_ev: threading.Event,
              vol_scale: list):
         # Write silence to flush the I2S pipeline before enabling amp — prevents start pop
-        silence = bytes(AUDIO_CHUNK * 2)
+        silence = bytes(AUDIO_CHUNK * 8)
         for _ in range(4):
             write_playback(silence)
         amp_enable()
         try:
-            chunk = AUDIO_CHUNK * 2
+            chunk = AUDIO_CHUNK * 8
             while not stop_ev.is_set():
                 procs = [MixerPlayer._open_proc(path) for path, _ in tracks]
                 done  = [False] * len(procs)

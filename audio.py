@@ -1,6 +1,7 @@
 import array
 import asyncio
 import logging
+import struct
 import subprocess
 import threading
 import time
@@ -113,21 +114,20 @@ async def broadcast_audio(data: bytes):
 # ── PCM mixing ────────────────────────────────────────────────────────────
 
 def mix_pcm(buffers: list[tuple[bytes, float]]) -> bytes:
-    """Sum int16 PCM buffers with per-buffer volume scaling, clipping to int16.
-    Uses a 32-bit accumulator to prevent overflow before clipping.
+    """Sum int32 PCM buffers with per-buffer volume scaling, clipping to int32.
     Shared by MixerPlayer (music) and SoundscapeEngine."""
     if not buffers:
         return b""
-    n = min(len(b) for b, _ in buffers) & ~1  # round down to even byte count
+    n = min(len(b) for b, _ in buffers) & ~3  # align to 4-byte (int32) boundary
     if n == 0:
         return b""
-    acc = array.array("l", [0] * (n // 2))    # int32 accumulator
+    count = n // 4
+    fmt = f"<{count}i"
+    acc = [0] * count
     for buf, vol in buffers:
-        src = array.array("h", buf[:n])
-        for i in range(len(acc)):
-            acc[i] += int(src[i] * vol)
-    result = array.array("h", [max(-32768, min(32767, v)) for v in acc])
-    return result.tobytes()
+        for i, s in enumerate(struct.unpack_from(fmt, buf)):
+            acc[i] += int(s * vol)
+    return struct.pack(fmt, *(max(-2147483648, min(2147483647, v)) for v in acc))
 
 
 # ── Playback (anything → I2S speaker) ────────────────────────────────────

@@ -2,12 +2,12 @@ import pyaudio
 
 # ── Audio ─────────────────────────────────────────────────────────────────
 
-AUDIO_RATE          = 16000
+AUDIO_RATE          = 48000
 AUDIO_CHUNK         = 1024
-AUDIO_FORMAT        = pyaudio.paInt16
-AUDIO_CHANNELS      = 1
-AUDIO_INPUT_DEVICE  = None  # device index for I2S mic (e.g. 2); None = default
-AUDIO_OUTPUT_DEVICE = 1     # snd_rpi_hifiberry_dac (hw:1,0) — I2S amp
+AUDIO_FORMAT        = pyaudio.paInt32
+AUDIO_CHANNELS      = 2
+AUDIO_INPUT_DEVICE  = 1     # Google Voice HAT (hw:1,0)
+AUDIO_OUTPUT_DEVICE = 1     # Google Voice HAT (hw:1,0)
 
 AUDIO_EXTENSIONS = frozenset({".flac", ".mp3", ".ogg", ".wav", ".m4a", ".aac"})
 
